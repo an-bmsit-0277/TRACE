@@ -1,0 +1,535 @@
+{
+  "scenarios": [
+    {
+      "id": "queue_bottleneck",
+      "name": "Order Worker Pool Starvation",
+      "is_hero": true,
+      "alert_title": "High p99 Latency on api-gateway (2100ms > 500ms SLO)",
+      "affected_entry_service": "api-gateway",
+      "root_cause_service": "order-service",
+      "description": "order-service worker pool is starved with WORKER_CONCURRENCY=1. CPU (32%) and memory (44%) appear normal on standard dashboards, masking severe queue saturation in worker_queue_wait_ms.",
+      "ground_truth_root_cause": "order-service worker pool is starved due to WORKER_CONCURRENCY=1, causing tasks to back up in the internal queue (worker_queue_wait_ms spiked from 18ms to 1850ms) despite normal CPU (32%) and memory (44%) utilization.",
+      "recommended_remediation": "Scale order-service WORKER_CONCURRENCY from 1 back to 16 and restart worker pool.",
+      "remediation_action": "Scaled order-service WORKER_CONCURRENCY from 1 to 16",
+      "baseline_p99_ms": 120.0,
+      "incident_p99_ms": 2100.0,
+      "recovered_p99_ms": 118.0,
+      "changes": [
+        {
+          "service": "order-service",
+          "change_type": "CONFIG_UPDATE",
+          "description": "Updated order-service runtime worker pool configuration",
+          "diff": "- WORKER_CONCURRENCY=16\n+ WORKER_CONCURRENCY=1"
+        },
+        {
+          "service": "inventory-service",
+          "change_type": "DEPLOY",
+          "description": "Deployed inventory-service v2.4.1 with cache prewarm log tweak",
+          "diff": "- IMAGE_TAG=v2.4.0\n+ IMAGE_TAG=v2.4.1"
+        }
+      ],
+      "metrics": [
+        {
+          "service": "order-service",
+          "metric_name": "cpu_percent",
+          "baseline": 31.8,
+          "incident": 32.0,
+          "recovered": 34.5,
+          "jitter": 0.6
+        },
+        {
+          "service": "order-service",
+          "metric_name": "memory_percent",
+          "baseline": 43.8,
+          "incident": 44.0,
+          "recovered": 44.2,
+          "jitter": 0.4
+        },
+        {
+          "service": "order-service",
+          "metric_name": "worker_queue_wait_ms",
+          "baseline": 18.0,
+          "incident": 1850.0,
+          "recovered": 16.5,
+          "jitter": 1.5,
+          "incident_jitter": 25.0
+        },
+        {
+          "service": "api-gateway",
+          "metric_name": "p99_latency_ms",
+          "baseline": 120.0,
+          "incident": 2100.0,
+          "recovered": 118.0,
+          "jitter": 4.0,
+          "incident_jitter": 30.0
+        }
+      ],
+      "logs": {
+        "baseline": [
+          {
+            "service": "api-gateway",
+            "level": "INFO",
+            "message": "POST /api/v1/orders completed status=201 duration_ms=112"
+          },
+          {
+            "service": "order-service",
+            "level": "INFO",
+            "message": "Order processed successfully queue_wait_ms=18 active_workers=8"
+          },
+          {
+            "service": "inventory-service",
+            "level": "INFO",
+            "message": "Stock reservation confirmed sku=SKU-402 qty=2"
+          },
+          {
+            "service": "auth-service",
+            "level": "INFO",
+            "message": "JWT token verified subject=usr-8812"
+          }
+        ],
+        "incident": [
+          {
+            "service": "order-service",
+            "level": "WARN",
+            "message": "Order worker pool saturated: 48 tasks queued, active_workers=1"
+          },
+          {
+            "service": "api-gateway",
+            "level": "WARN",
+            "message": "Upstream timeout warning calling order-service duration_ms=1950 status=TIMEOUT_WARN"
+          },
+          {
+            "service": "order-service",
+            "level": "ERROR",
+            "message": "Request waited 1850ms in worker queue before dispatch (WORKER_CONCURRENCY=1)"
+          },
+          {
+            "service": "api-gateway",
+            "level": "ERROR",
+            "message": "SLO breach on POST /api/v1/orders: p99_latency_ms=2100ms"
+          }
+        ],
+        "recovered": [
+          {
+            "service": "order-service",
+            "level": "INFO",
+            "message": "Worker pool healthy: 0 tasks queued, active_workers=16"
+          },
+          {
+            "service": "api-gateway",
+            "level": "INFO",
+            "message": "POST /api/v1/orders completed status=201 duration_ms=114"
+          }
+        ]
+      },
+      "traces": {
+        "baseline": [
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 95.0,
+            "status": "OK",
+            "error_msg": null
+          },
+          {
+            "parent_service": "order-service",
+            "child_service": "inventory-service",
+            "duration_ms": 34.0,
+            "status": "OK",
+            "error_msg": null
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "auth-service",
+            "duration_ms": 18.0,
+            "status": "OK",
+            "error_msg": null
+          }
+        ],
+        "incident": [
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 1950.0,
+            "status": "TIMEOUT_WARN",
+            "error_msg": "order-service response exceeded 1500ms soft timeout (worker_queue_wait_ms=1850)"
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 1980.0,
+            "status": "TIMEOUT_WARN",
+            "error_msg": "order-service response exceeded 1500ms soft timeout (queue saturated)"
+          },
+          {
+            "parent_service": "order-service",
+            "child_service": "inventory-service",
+            "duration_ms": 35.0,
+            "status": "OK",
+            "error_msg": null
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "auth-service",
+            "duration_ms": 19.0,
+            "status": "OK",
+            "error_msg": null
+          }
+        ],
+        "recovered": [
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 94.0,
+            "status": "OK",
+            "error_msg": null
+          },
+          {
+            "parent_service": "order-service",
+            "child_service": "inventory-service",
+            "duration_ms": 32.0,
+            "status": "OK",
+            "error_msg": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "payment_latency",
+      "name": "Upstream Payment Gateway Latency Cascade",
+      "is_hero": false,
+      "alert_title": "HTTP 504 Gateway Timeout Surge on api-gateway (p99=2580ms)",
+      "affected_entry_service": "api-gateway",
+      "root_cause_service": "payment-service",
+      "description": "payment-service upstream payment gateway injects a 2400ms delay, causing payment_external_latency_ms to spike from 90ms to 2450ms and cascading into order-service and api-gateway HTTP 504 errors.",
+      "ground_truth_root_cause": "External payment gateway called by payment-service is experiencing a 2400ms+ delay (payment_external_latency_ms jumped from 90ms to 2450ms), exhausting caller timeouts and cascading into HTTP 504 errors on order-service and api-gateway.",
+      "recommended_remediation": "Fail over payment-service to backup payment processor endpoint and enable circuit breaker.",
+      "remediation_action": "Failed over payment-service to secondary payment gateway with circuit breaker enabled",
+      "baseline_p99_ms": 122.0,
+      "incident_p99_ms": 2580.0,
+      "recovered_p99_ms": 124.0,
+      "changes": [
+        {
+          "service": "payment-service",
+          "change_type": "CONFIG_UPDATE",
+          "description": "Switched primary payment gateway routing weight to eu-west-gateway-v2",
+          "diff": "- PAYMENT_GATEWAY_URL=https://pay-primary.vendor.internal/v1\n+ PAYMENT_GATEWAY_URL=https://pay-v2.vendor.internal/v2"
+        }
+      ],
+      "metrics": [
+        {
+          "service": "payment-service",
+          "metric_name": "payment_external_latency_ms",
+          "baseline": 90.0,
+          "incident": 2450.0,
+          "recovered": 88.0,
+          "jitter": 3.0,
+          "incident_jitter": 40.0
+        },
+        {
+          "service": "api-gateway",
+          "metric_name": "p99_latency_ms",
+          "baseline": 122.0,
+          "incident": 2580.0,
+          "recovered": 124.0,
+          "jitter": 4.0,
+          "incident_jitter": 35.0
+        },
+        {
+          "service": "api-gateway",
+          "metric_name": "http_504_rate",
+          "baseline": 0.0,
+          "incident": 42.5,
+          "recovered": 0.0,
+          "jitter": 0.0,
+          "incident_jitter": 2.5
+        },
+        {
+          "service": "payment-service",
+          "metric_name": "cpu_percent",
+          "baseline": 28.0,
+          "incident": 29.5,
+          "recovered": 28.2,
+          "jitter": 0.5
+        }
+      ],
+      "logs": {
+        "baseline": [
+          {
+            "service": "payment-service",
+            "level": "INFO",
+            "message": "External charge succeeded latency_ms=90 status=200"
+          },
+          {
+            "service": "order-service",
+            "level": "INFO",
+            "message": "Order checkout completed payment_status=CAPTURED"
+          },
+          {
+            "service": "api-gateway",
+            "level": "INFO",
+            "message": "POST /api/v1/checkout completed status=200 duration_ms=118"
+          },
+          {
+            "service": "auth-service",
+            "level": "INFO",
+            "message": "Session token validated subject=usr-4410"
+          }
+        ],
+        "incident": [
+          {
+            "service": "payment-service",
+            "level": "DEBUG",
+            "message": "Calling external payment gateway endpoint=https://pay-v2.vendor.internal/v2/charge api_key=sk_live_9988776655 timeout_ms=2500"
+          },
+          {
+            "service": "payment-service",
+            "level": "ERROR",
+            "message": "Upstream payment gateway delay exceeded threshold: payment_external_latency_ms=2450ms"
+          },
+          {
+            "service": "order-service",
+            "level": "ERROR",
+            "message": "Payment call failed with HTTP 504 Gateway Timeout from payment-service after 2460ms"
+          },
+          {
+            "service": "api-gateway",
+            "level": "ERROR",
+            "message": "Returning HTTP 504 Gateway Timeout on POST /api/v1/checkout: upstream order-service timed out"
+          }
+        ],
+        "recovered": [
+          {
+            "service": "payment-service",
+            "level": "INFO",
+            "message": "Secondary payment gateway charge succeeded latency_ms=88 status=200"
+          },
+          {
+            "service": "api-gateway",
+            "level": "INFO",
+            "message": "POST /api/v1/checkout completed status=200 duration_ms=122"
+          }
+        ]
+      },
+      "traces": {
+        "baseline": [
+          {
+            "parent_service": "order-service",
+            "child_service": "payment-service",
+            "duration_ms": 92.0,
+            "status": "OK",
+            "error_msg": null
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 115.0,
+            "status": "OK",
+            "error_msg": null
+          }
+        ],
+        "incident": [
+          {
+            "parent_service": "order-service",
+            "child_service": "payment-service",
+            "duration_ms": 2450.0,
+            "status": "HTTP_504",
+            "error_msg": "Upstream payment gateway delayed 2400ms+ (HTTP 504 Gateway Timeout)"
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 2520.0,
+            "status": "HTTP_504",
+            "error_msg": "Cascading HTTP 504 from payment-service during checkout"
+          }
+        ],
+        "recovered": [
+          {
+            "parent_service": "order-service",
+            "child_service": "payment-service",
+            "duration_ms": 90.0,
+            "status": "OK",
+            "error_msg": null
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 118.0,
+            "status": "OK",
+            "error_msg": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "bad_config",
+      "name": "Auth Service Zero-TTL JWT Misconfiguration",
+      "is_hero": false,
+      "alert_title": "Authentication 401 Spike on api-gateway (auth_401_rate=78%)",
+      "affected_entry_service": "api-gateway",
+      "root_cause_service": "auth-service",
+      "description": "auth-service received a CONFIG_UPDATE setting JWT_TTL_SECONDS from 3600 to 0, causing issued tokens to expire immediately and auth_401_rate to jump from 0.1% to 78%.",
+      "ground_truth_root_cause": "A recent CONFIG_UPDATE on auth-service changed JWT_TTL_SECONDS from 3600 to 0, causing every newly minted token to expire immediately upon validation and spiking auth_401_rate to 78%.",
+      "recommended_remediation": "Rollback auth-service CONFIG_UPDATE to restore JWT_TTL_SECONDS=3600.",
+      "remediation_action": "Rolled back auth-service JWT_TTL_SECONDS from 0 to 3600",
+      "baseline_p99_ms": 110.0,
+      "incident_p99_ms": 340.0,
+      "recovered_p99_ms": 112.0,
+      "changes": [
+        {
+          "service": "auth-service",
+          "change_type": "CONFIG_UPDATE",
+          "description": "JWT_TTL_SECONDS changed from 3600 to 0",
+          "diff": "- JWT_TTL_SECONDS=3600\n+ JWT_TTL_SECONDS=0"
+        }
+      ],
+      "metrics": [
+        {
+          "service": "auth-service",
+          "metric_name": "auth_401_rate",
+          "baseline": 0.1,
+          "incident": 78.0,
+          "recovered": 0.1,
+          "jitter": 0.05,
+          "incident_jitter": 2.0
+        },
+        {
+          "service": "api-gateway",
+          "metric_name": "p99_latency_ms",
+          "baseline": 110.0,
+          "incident": 340.0,
+          "recovered": 112.0,
+          "jitter": 3.0,
+          "incident_jitter": 12.0
+        },
+        {
+          "service": "auth-service",
+          "metric_name": "cpu_percent",
+          "baseline": 24.0,
+          "incident": 38.0,
+          "recovered": 24.5,
+          "jitter": 0.5
+        },
+        {
+          "service": "auth-service",
+          "metric_name": "memory_percent",
+          "baseline": 39.0,
+          "incident": 40.5,
+          "recovered": 39.2,
+          "jitter": 0.4
+        }
+      ],
+      "logs": {
+        "baseline": [
+          {
+            "service": "auth-service",
+            "level": "INFO",
+            "message": "Issued JWT token ttl=3600 subject=usr-1024"
+          },
+          {
+            "service": "auth-service",
+            "level": "INFO",
+            "message": "Token validation succeeded subject=usr-1024"
+          },
+          {
+            "service": "api-gateway",
+            "level": "INFO",
+            "message": "GET /api/v1/profile completed status=200 duration_ms=42"
+          },
+          {
+            "service": "order-service",
+            "level": "INFO",
+            "message": "Order history fetched user=usr-1024"
+          }
+        ],
+        "incident": [
+          {
+            "service": "auth-service",
+            "level": "ERROR",
+            "message": "Token validation failed: expired immediately (ttl=0)"
+          },
+          {
+            "service": "auth-service",
+            "level": "WARN",
+            "message": "auth_401_rate spiked to 78.0% following config reload (JWT_TTL_SECONDS=0)"
+          },
+          {
+            "service": "api-gateway",
+            "level": "ERROR",
+            "message": "Request rejected HTTP 401 Unauthorized from auth-service after token refresh retry"
+          }
+        ],
+        "recovered": [
+          {
+            "service": "auth-service",
+            "level": "INFO",
+            "message": "Config reloaded JWT_TTL_SECONDS=3600; token validation succeeded"
+          },
+          {
+            "service": "api-gateway",
+            "level": "INFO",
+            "message": "GET /api/v1/profile completed status=200 duration_ms=44"
+          }
+        ]
+      },
+      "traces": {
+        "baseline": [
+          {
+            "parent_service": "api-gateway",
+            "child_service": "auth-service",
+            "duration_ms": 18.0,
+            "status": "OK",
+            "error_msg": null
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 88.0,
+            "status": "OK",
+            "error_msg": null
+          }
+        ],
+        "incident": [
+          {
+            "parent_service": "api-gateway",
+            "child_service": "auth-service",
+            "duration_ms": 48.0,
+            "status": "HTTP_401",
+            "error_msg": "Token validation failed: expired immediately (ttl=0)"
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "auth-service",
+            "duration_ms": 52.0,
+            "status": "HTTP_401",
+            "error_msg": "Token validation failed: expired immediately (ttl=0)"
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 92.0,
+            "status": "OK",
+            "error_msg": null
+          }
+        ],
+        "recovered": [
+          {
+            "parent_service": "api-gateway",
+            "child_service": "auth-service",
+            "duration_ms": 19.0,
+            "status": "OK",
+            "error_msg": null
+          },
+          {
+            "parent_service": "api-gateway",
+            "child_service": "order-service",
+            "duration_ms": 86.0,
+            "status": "OK",
+            "error_msg": null
+          }
+        ]
+      }
+    }
+  ]
+}

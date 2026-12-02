@@ -1,0 +1,5 @@
+services/venv/
+__pycache__/
+*.pyc
+shared/telemetry.db
+.env
