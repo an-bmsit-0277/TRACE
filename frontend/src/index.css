@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+    --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    background-color: #050507;
+  }
+
+  body {
+    margin: 0;
+    background-color: #050507;
+    color: #f4f4f5;
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Flowing black liquid-obsidian ambient drift */
+@keyframes flowDriftA {
+  0%, 100% {
+    transform: translate3d(-4%, -3%, 0) scale(1) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(5%, 4%, 0) scale(1.08) rotate(6deg);
+  }
+}
+
+@keyframes flowDriftB {
+  0%, 100% {
+    transform: translate3d(4%, 2%, 0) scale(1.04) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-5%, -4%, 0) scale(0.97) rotate(-8deg);
+  }
+}
+
+.flow-blob-a {
+  animation: flowDriftA 18s ease-in-out infinite;
+}
+
+.flow-blob-b {
+  animation: flowDriftB 24s ease-in-out infinite;
+}
+
+/* Minimalist matte scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #050507;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3f3f46;
+}
