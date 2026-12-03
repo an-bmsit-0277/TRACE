@@ -1,5 +1,7 @@
-services/venv/
+.env
+**/venv/
+venv/
 __pycache__/
 *.pyc
-shared/telemetry.db
-.env
+node_modules/
+shared/*.db
