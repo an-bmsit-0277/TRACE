@@ -27,6 +27,23 @@ import {
 } from 'lucide-react'
 import TelemetryBackground from './components/TelemetryBackground.jsx'
 
+const PROD_BACKEND_URL = 'https://trace-backend-three.vercel.app'
+const IS_LOCAL_HOST =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1')
+
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL ||
+  (IS_LOCAL_HOST ? 'http://localhost:8000' : PROD_BACKEND_URL)
+).replace(/\/$/, '')
+
+const SIMULATOR_BASE_URL = (
+  import.meta.env.VITE_SIMULATOR_BASE_URL ||
+  import.meta.env.VITE_API_BASE_URL ||
+  (IS_LOCAL_HOST ? 'http://localhost:8001' : PROD_BACKEND_URL)
+).replace(/\/$/, '')
+
 const SECTION_NAV_ITEMS = [
   { id: 'sec-trigger', label: 'Trigger' },
   { id: 'sec-trace', label: 'Tool Trace' },
@@ -291,7 +308,7 @@ export default function App() {
   const fetchEvalResults = async () => {
     setIsLoadingEval(true)
     try {
-      const res = await fetch('http://localhost:8000/api/eval-results')
+      const res = await fetch(`${API_BASE_URL}/api/eval-results`)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const json = await res.json()
       setEvalData(normalizeEvalData(json))
@@ -418,9 +435,11 @@ export default function App() {
     let alertTitle = currentScenarioObj.defaultAlert
 
     try {
-      setInvestigatePhase(`Injecting ${selectedScenario} on :8001...`)
+      setInvestigatePhase(
+        `Injecting ${selectedScenario} via ${IS_LOCAL_HOST ? ':8001' : 'cloud simulator'}...`,
+      )
       const injectRes = await fetchWithTimeout(
-        `http://localhost:8001/inject/${selectedScenario}`,
+        `${SIMULATOR_BASE_URL}/inject/${selectedScenario}`,
         { method: 'POST' },
         60000,
       )
@@ -428,7 +447,7 @@ export default function App() {
         const errBody = await injectRes.json().catch(() => null)
         throw new Error(
           errBody?.detail ||
-            `Fault injector (:8001) returned HTTP ${injectRes.status}.`,
+            `Fault injector (${SIMULATOR_BASE_URL}) returned HTTP ${injectRes.status}.`,
         )
       }
       const alertMeta = await injectRes.json()
@@ -438,11 +457,11 @@ export default function App() {
 
       setInvestigatePhase(
         simulate429
-          ? 'Testing HTTP 429 fallback on :8000...'
-          : 'Running Gemini tool loop on :8000...',
+          ? `Testing HTTP 429 fallback on ${IS_LOCAL_HOST ? ':8000' : 'backend'}...`
+          : `Running Gemini tool loop on ${IS_LOCAL_HOST ? ':8000' : 'backend'}...`,
       )
 
-      const url = `http://localhost:8000/api/investigate?simulate_429=${simulate429}&missing_metric=${missingMetric}`
+      const url = `${API_BASE_URL}/api/investigate?simulate_429=${simulate429}&missing_metric=${missingMetric}`
       const invRes = await fetchWithTimeout(
         url,
         {
@@ -462,7 +481,7 @@ export default function App() {
         const errBody = await invRes.json().catch(() => null)
         throw new Error(
           errBody?.detail ||
-            `Investigation API (:8000) returned HTTP ${invRes.status}.`,
+            `Investigation API (${API_BASE_URL}) returned HTTP ${invRes.status}.`,
         )
       }
       const data = await invRes.json()
@@ -483,7 +502,7 @@ export default function App() {
       setStatusMessage(
         merged.status === 'degraded_fallback'
           ? 'Live backend responded in degraded HTTP 429 fallback mode.'
-          : `Live Gemini tool-calling investigation completed from :8000 (${merged.model || 'gemini-3.5-flash-lite'}).`,
+          : `Live Gemini tool-calling investigation completed (${merged.model || 'gemini-3.5-flash-lite'}).`,
       )
     } catch (err) {
       setInvestigation(null)
@@ -492,7 +511,9 @@ export default function App() {
       const exactMessage = err?.message || ''
       setStatusMessage(
         !exactMessage || exactMessage === 'Failed to fetch'
-          ? 'Backend (:8000) or Simulator (:8001) unreachable — start both servers to run a live investigation.'
+          ? IS_LOCAL_HOST
+            ? 'Backend (:8000) or Simulator (:8001) unreachable — start both servers to run a live investigation.'
+            : `Backend unreachable at ${API_BASE_URL} — verify the Vercel backend deployment is live.`
           : exactMessage,
       )
     } finally {
@@ -506,7 +527,7 @@ export default function App() {
     setGateState('loading')
     setGateError(null)
     try {
-      const res = await fetch('http://localhost:8000/api/approve-action', {
+      const res = await fetch(`${API_BASE_URL}/api/approve-action`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -541,7 +562,7 @@ export default function App() {
       setVerification(null)
       setGateError(
         err?.message ||
-          'Unable to reach backend approval gate at http://localhost:8000/api/approve-action.',
+          `Unable to reach backend approval gate at ${API_BASE_URL}/api/approve-action.`,
       )
     }
   }
@@ -694,10 +715,14 @@ export default function App() {
                 <span className="text-slate-600">·</span>
                 <span className="font-mono text-[11px] text-slate-400">
                   {dataSourceMode === 'live'
-                    ? 'Live :8000'
+                    ? IS_LOCAL_HOST
+                      ? 'Live :8000'
+                      : 'Live Vercel Backend'
                     : dataSourceMode === 'error'
                       ? 'Backend Offline'
-                      : 'Ready · :8000 / :8001'}
+                      : IS_LOCAL_HOST
+                        ? 'Ready · :8000 / :8001'
+                        : 'Ready · Vercel Backend'}
                 </span>
               </div>
 
@@ -792,9 +817,11 @@ export default function App() {
                   }`}
                 >
                   {dataSourceMode === 'live'
-                    ? 'Connected · :8000 / :8001'
+                    ? IS_LOCAL_HOST
+                      ? 'Connected · :8000 / :8001'
+                      : 'Connected · Vercel Backend'
                     : dataSourceMode === 'error'
-                      ? 'Connection Error · :8000 / :8001'
+                      ? 'Connection Error'
                       : 'Idle · Ready to Run'}
                 </span>
               }
