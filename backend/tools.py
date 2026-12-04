@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import sqlite3
 from collections import defaultdict
@@ -10,7 +11,12 @@ from pathlib import Path
 from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = (BASE_DIR / "../shared/telemetry.db").resolve()
+_DEFAULT_DB_PATH = (
+    Path("/tmp/telemetry.db")
+    if os.getenv("VERCEL")
+    else (BASE_DIR / "../shared/telemetry.db").resolve()
+)
+DB_PATH = Path(os.getenv("TRACE_DB_PATH", str(_DEFAULT_DB_PATH))).resolve()
 
 REDACTED_TOKEN = "[REDACTED_SECRET]"
 MAX_LOG_RESULTS = 8

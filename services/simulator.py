@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 import sqlite3
 import threading
@@ -15,7 +16,12 @@ from fastapi.middleware.cors import CORSMiddleware
 
 BASE_DIR = Path(__file__).resolve().parent
 SCENARIOS_PATH = BASE_DIR / "scenarios.json"
-DB_PATH = (BASE_DIR / "../shared/telemetry.db").resolve()
+_DEFAULT_DB_PATH = (
+    Path("/tmp/telemetry.db")
+    if os.getenv("VERCEL")
+    else (BASE_DIR / "../shared/telemetry.db").resolve()
+)
+DB_PATH = Path(os.getenv("TRACE_DB_PATH", str(_DEFAULT_DB_PATH))).resolve()
 
 DEFAULT_SCENARIO_ID = "queue_bottleneck"
 BASELINE_ROW_COUNT = 20
