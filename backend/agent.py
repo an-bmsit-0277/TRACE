@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors as genai_errors
@@ -32,11 +33,18 @@ LOCAL_ENV_PATH = (BASE_DIR / ".env").resolve()
 load_dotenv(ROOT_ENV_PATH)
 load_dotenv(LOCAL_ENV_PATH, override=False)
 
-MODEL_NAME = "gemini-3.8-flash"
-MAX_TOOL_TURNS = 6
+MODEL_NAME = "gemini-3.5-flash-lite"
+MODEL_FALLBACK_CHAIN = [
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+]
+GEMINI_TIMEOUT_MS = 12000
+MAX_TOOL_TURNS = 4
 MAX_RETRIES = 3
-INITIAL_BACKOFF_SECONDS = 1.0
-MAX_BACKOFF_SECONDS = 8.0
+PRIMARY_RETRY_DELAY_SECONDS = 0.5
+INITIAL_BACKOFF_SECONDS = 0.5
+MAX_BACKOFF_SECONDS = 2.0
 
 # Estimated Flash-class token pricing (USD per 1M tokens).
 INPUT_COST_PER_MILLION_USD = 0.15
@@ -94,12 +102,13 @@ SYSTEM_PROMPT = """You are TRACE, a senior SRE Root-Cause Investigator for cloud
 Your investigation protocol:
 1. DISCOVER TELEMETRY FIRST: Always start by calling `list_available_metrics` to discover domain-specific metrics beyond basic CPU and memory (such as queue wait times, external latency, HTTP error rates, or auth 401 rates). Never stop at CPU/memory alone.
 2. FORM & TEST COMPETING HYPOTHESES: Generate competing root-cause hypotheses across services and call the 4 available tools (`list_available_metrics`, `query_metric`, `search_logs`, `get_traces_and_changes`) to test, confirm, or rule out each hypothesis. Check both `ERROR` and `WARN`/`DEBUG`/`ALL` logs when helpful, inspect trace call edges (`parent_service -> child_service`), and correlate recent deployments/config changes while ruling out red-herring changes.
+   Batch your tool calls in parallel whenever possible (e.g., call query_metric, search_logs, and get_traces_and_changes together in Turn 2 after list_available_metrics in Turn 1) so the investigation finishes in 2–3 turns.
 3. STRICT EPISTEMIC HONESTY — NEVER INVENT EVIDENCE:
    - Only cite values, trace IDs, log messages, and change diffs actually returned by tools.
    - If an expected signal is missing or unavailable (for example, worker queue latency is not instrumented / absent from `list_available_metrics`), explicitly record it in `observability_gaps`, lower your `confidence_score` appropriately, and explain the gap in `uncertainty_reason`.
    - Separate direct measurements (`observed`), logical deductions (`inferred`), and remaining unconfirmed mechanisms (`hypotheses`) in `epistemic_breakdown`.
 4. FINAL STRICT JSON OUTPUT:
-   When you have enough evidence (within at most 6 tool-calling turns), return ONLY a single valid JSON object (no markdown fences, no extra prose) with these exact keys:
+   When you have enough evidence (within at most 4 tool-calling turns), return ONLY a single valid JSON object (no markdown fences, no extra prose) with these exact keys:
    {
      "root_cause_service": "string",
      "root_cause_title": "string",
@@ -283,18 +292,63 @@ def _execute_tool(
     return args, error_payload, error_payload
 
 
+def _is_model_unavailable_error(exc: Exception) -> bool:
+    """Return True if Gemini returned 404 NotFound or 400 InvalidArgument for the model."""
+    if isinstance(exc, genai_errors.APIError):
+        code = getattr(exc, "code", None)
+        if code in {400, 404}:
+            return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "404",
+            "not_found",
+            "not found",
+            "400",
+            "invalid_argument",
+            "invalid argument",
+        )
+    )
+
+
 def _is_retryable_error(exc: Exception) -> bool:
-    """Return True if an exception represents a rate limit or transient API failure."""
-    if isinstance(exc, (SimulatedRateLimitError, TimeoutError, ConnectionError, OSError)):
+    """Return True if an exception represents a 503/429/disconnect or transient failure."""
+    if isinstance(
+        exc,
+        (
+            SimulatedRateLimitError,
+            TimeoutError,
+            ConnectionError,
+            OSError,
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.RemoteProtocolError,
+        ),
+    ):
         return True
     if isinstance(exc, genai_errors.APIError):
         code = getattr(exc, "code", None)
         if code in {408, 429, 500, 502, 503, 504}:
             return True
-        msg = str(exc).lower()
-        if "429" in msg or "rate" in msg or "quota" in msg or "resource_exhausted" in msg:
-            return True
-    return False
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "503",
+            "504",
+            "unavailable",
+            "deadline_exceeded",
+            "deadline exceeded",
+            "429",
+            "rate",
+            "quota",
+            "resource_exhausted",
+            "server disconnected",
+            "timed out",
+            "timeout",
+        )
+    )
 
 
 def _call_gemini_with_backoff(
@@ -302,41 +356,109 @@ def _call_gemini_with_backoff(
     contents: list[Any],
     config: types.GenerateContentConfig,
     simulate_429: bool = False,
-) -> tuple[Any, int]:
-    """Invoke Gemini generate_content with bounded exponential backoff (3 retries)."""
+    model_name: str = MODEL_NAME,
+) -> tuple[Any, int, str]:
+    """Invoke Gemini generate_content with fast primary retry + multi-model failover chain."""
     retries_used = 0
     last_exc: Exception | None = None
 
-    for attempt in range(MAX_RETRIES + 1):
-        try:
-            if simulate_429:
+    if simulate_429:
+        for attempt in range(MAX_RETRIES + 1):
+            try:
                 raise SimulatedRateLimitError(
                     "Simulated HTTP 429 RESOURCE_EXHAUSTED from Gemini API"
                 )
-            response = client.models.generate_content(
-                model=MODEL_NAME,
-                contents=contents,
-                config=config,
-            )
-            return response, retries_used
-        except Exception as exc:
-            last_exc = exc
-            if attempt >= MAX_RETRIES or not _is_retryable_error(exc):
-                break
-            retries_used += 1
-            if simulate_429:
+            except SimulatedRateLimitError as exc:
+                last_exc = exc
+                if attempt >= MAX_RETRIES:
+                    break
+                retries_used += 1
                 delay = 0.02 * (2 ** attempt)
-            else:
-                base_delay = min(MAX_BACKOFF_SECONDS, INITIAL_BACKOFF_SECONDS * (2 ** attempt))
-                delay = min(MAX_BACKOFF_SECONDS, base_delay + random.uniform(0.0, 0.25))
-            logger.warning(
-                "Gemini API call failed on attempt %d/%d (%s). Retrying in %.2fs.",
-                attempt + 1,
-                MAX_RETRIES + 1,
-                exc,
-                delay,
+                logger.warning(
+                    "Gemini API call failed on attempt %d/%d (model=%s, error=%s). Retrying in %.2fs.",
+                    attempt + 1,
+                    MAX_RETRIES + 1,
+                    model_name,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+        assert last_exc is not None
+        raise last_exc
+
+    if model_name in MODEL_FALLBACK_CHAIN:
+        start_idx = MODEL_FALLBACK_CHAIN.index(model_name)
+        candidate_models = MODEL_FALLBACK_CHAIN[start_idx:]
+    else:
+        candidate_models = [model_name] + [
+            m for m in MODEL_FALLBACK_CHAIN if m != model_name
+        ]
+
+    for idx, candidate in enumerate(candidate_models):
+        # Retry primary model at most ONCE (0.5s delay) on 503/429/disconnect;
+        # step immediately through remaining fallback models on failure.
+        max_attempts_for_model = 2 if (idx == 0 and candidate == MODEL_NAME) else 1
+
+        for attempt in range(max_attempts_for_model):
+            try:
+                response = client.models.generate_content(
+                    model=candidate,
+                    contents=contents,
+                    config=config,
+                )
+                if candidate != model_name:
+                    print(
+                        f"[TRACE Model Failover] Succeeded with model={candidate}",
+                        flush=True,
+                    )
+                return response, retries_used, candidate
+            except Exception as exc:
+                last_exc = exc
+                print(
+                    f"[TRACE Gemini Error] model={candidate} attempt={attempt + 1}/{max_attempts_for_model}: {exc}",
+                    flush=True,
+                )
+
+                # On 404/400 (model unavailable), skip retrying this model and fail over immediately.
+                if _is_model_unavailable_error(exc):
+                    logger.warning(
+                        "Model '%s' unavailable (%s); failing over immediately.",
+                        candidate,
+                        exc,
+                    )
+                    break
+
+                # Retry primary model once after 0.5s on 503/429/Server disconnected/timeout.
+                if (
+                    attempt + 1 < max_attempts_for_model
+                    and _is_retryable_error(exc)
+                ):
+                    retries_used += 1
+                    logger.warning(
+                        "Primary model '%s' failed (%s); retrying once in %.1fs before model failover.",
+                        candidate,
+                        exc,
+                        PRIMARY_RETRY_DELAY_SECONDS,
+                    )
+                    print(
+                        f"[TRACE Gemini Retry] model={candidate} retrying once in {PRIMARY_RETRY_DELAY_SECONDS:.1f}s...",
+                        flush=True,
+                    )
+                    time.sleep(PRIMARY_RETRY_DELAY_SECONDS)
+                    continue
+
+                # If non-retryable and not a model error, stop immediately unless another model exists.
+                if not _is_retryable_error(exc):
+                    raise
+
+        if idx + 1 < len(candidate_models):
+            next_model = candidate_models[idx + 1]
+            retries_used += 1
+            msg = (
+                f"Failing over from '{candidate}' to '{next_model}' after error: {last_exc}"
             )
-            time.sleep(delay)
+            logger.warning(msg)
+            print(f"[TRACE Model Failover] {msg}", flush=True)
 
     assert last_exc is not None
     raise last_exc
@@ -590,7 +712,10 @@ def investigate(
         )
 
     try:
-        client = genai.Client(api_key=api_key or "simulated-429-key")
+        client = genai.Client(
+            api_key=api_key or "simulated-429-key",
+            http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+        )
     except Exception as exc:
         logger.exception("Failed to initialize Gemini client: %s", exc)
         return _build_degraded_fallback(
@@ -624,14 +749,16 @@ def investigate(
     ]
 
     final_text: str | None = None
+    active_model = MODEL_NAME
 
     try:
         for turn in range(MAX_TOOL_TURNS):
-            response, retries = _call_gemini_with_backoff(
+            response, retries, active_model = _call_gemini_with_backoff(
                 client=client,
                 contents=contents,
                 config=tool_config,
                 simulate_429=simulate_429,
+                model_name=active_model,
             )
             total_retries += retries
 
@@ -709,11 +836,12 @@ def investigate(
                 response_schema=InvestigationReport,
                 temperature=0.1,
             )
-            synthesis_response, retries = _call_gemini_with_backoff(
+            synthesis_response, retries, active_model = _call_gemini_with_backoff(
                 client=client,
                 contents=contents,
                 config=synthesis_config,
                 simulate_429=simulate_429,
+                model_name=active_model,
             )
             total_retries += retries
             usage = getattr(synthesis_response, "usage_metadata", None)
@@ -749,11 +877,12 @@ def investigate(
                 response_schema=InvestigationReport,
                 temperature=0.0,
             )
-            repair_response, retries = _call_gemini_with_backoff(
+            repair_response, retries, active_model = _call_gemini_with_backoff(
                 client=client,
                 contents=repair_contents,
                 config=repair_config,
                 simulate_429=simulate_429,
+                model_name=active_model,
             )
             total_retries += retries
             usage = getattr(repair_response, "usage_metadata", None)
@@ -769,6 +898,10 @@ def investigate(
         logger.warning(
             "Gemini investigation failed after retries (%s); returning degraded fallback.",
             exc,
+        )
+        print(
+            f"[TRACE Degraded Fallback] Gemini investigation failed (model={active_model}): {exc}",
+            flush=True,
         )
         return _build_degraded_fallback(
             scenario_id=scenario_id,
@@ -792,7 +925,7 @@ def investigate(
             "is_ai_generated": True,
             "scenario_id": scenario_id,
             "alert_title": alert_title,
-            "model": MODEL_NAME,
+            "model": active_model,
             **report_dict,
             "investigation_trace": investigation_trace,
             "retry_attempts": total_retries,

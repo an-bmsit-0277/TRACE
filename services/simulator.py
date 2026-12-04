@@ -22,6 +22,21 @@ BASELINE_ROW_COUNT = 20
 INCIDENT_ROW_COUNT = 20
 RECOVERED_ROW_COUNT = 15
 
+SCENARIO_VERIFICATION_METRICS: dict[str, list[tuple[str, str, str]]] = {
+    "queue_bottleneck": [
+        ("order-service", "worker_queue_wait_ms", "ms"),
+        ("api-gateway", "p99_latency_ms", "ms"),
+    ],
+    "payment_latency": [
+        ("payment-service", "payment_external_latency_ms", "ms"),
+        ("api-gateway", "http_504_rate", "%"),
+    ],
+    "bad_config": [
+        ("auth-service", "auth_401_rate", "%"),
+        ("api-gateway", "p99_latency_ms", "ms"),
+    ],
+}
+
 _db_lock = threading.Lock()
 _state: dict[str, Any] = {
     "active_scenario": None,
@@ -328,6 +343,51 @@ def remediate_scenario(scenario_id: str) -> dict[str, Any]:
                 else float(scenario["recovered_p99_ms"])
             )
 
+            metric_spec_index = {
+                (m["service"], m["metric_name"]): m
+                for m in scenario.get("metrics", [])
+            }
+            scenario_metrics: list[dict[str, Any]] = []
+            for svc, metric_name, unit in SCENARIO_VERIFICATION_METRICS.get(
+                scenario_id, []
+            ):
+                b_row = conn.execute(
+                    """
+                    SELECT AVG(value) AS avg_val
+                    FROM metrics
+                    WHERE window_type = 'incident' AND service = ? AND metric_name = ?
+                    """,
+                    (svc, metric_name),
+                ).fetchone()
+                a_row = conn.execute(
+                    """
+                    SELECT AVG(value) AS avg_val
+                    FROM metrics
+                    WHERE window_type = 'recovered' AND service = ? AND metric_name = ?
+                    """,
+                    (svc, metric_name),
+                ).fetchone()
+                spec = metric_spec_index.get((svc, metric_name), {})
+                before_avg = (
+                    round(float(b_row["avg_val"]), 2)
+                    if b_row is not None and b_row["avg_val"] is not None
+                    else round(float(spec.get("incident", 0.0)), 2)
+                )
+                after_avg = (
+                    round(float(a_row["avg_val"]), 2)
+                    if a_row is not None and a_row["avg_val"] is not None
+                    else round(float(spec.get("recovered", 0.0)), 2)
+                )
+                scenario_metrics.append(
+                    {
+                        "service": svc,
+                        "metric_name": metric_name,
+                        "before_avg": before_avg,
+                        "after_avg": after_avg,
+                        "unit": unit,
+                    }
+                )
+
         _state["active_scenario"] = scenario_id
         _state["active_state"] = "recovered"
 
@@ -336,6 +396,7 @@ def remediate_scenario(scenario_id: str) -> dict[str, Any]:
             "before_p99_ms": before_p99,
             "after_p99_ms": after_p99,
             "applied_action": scenario["remediation_action"],
+            "scenario_metrics": scenario_metrics,
         }
 
 
@@ -360,6 +421,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/")
+def root() -> dict[str, Any]:
+    return {
+        "service": "TRACE Fault & Telemetry Simulator",
+        "status": "ok",
+        "active_scenario": _state["active_scenario"],
+        "docs_url": "/docs",
+        "health_url": "/health",
+    }
 
 
 @app.get("/health")
@@ -408,4 +480,4 @@ def remediate(scenario_id: str) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8001)
+    uvicorn.run(app, host="127.0.0.1", port=8001)
